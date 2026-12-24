@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <rect width="128" height="128" rx="30" fill="#FFF7F9"/>
+  <rect x="6" y="6" width="116" height="116" rx="25" fill="#FFFFFF" stroke="#FFE0EA" stroke-width="4"/>
+  <!-- First R (Red) -->
+  <path d="M24 94V34H49C60.5 34 67 40.5 67 51C67 59.5 62 65.5 53.5 67.5L68.5 94H54.5L41.5 69H36.5V94H24ZM36.5 58.5H47.5C52.5 58.5 55 55.8 55 51.3C55 46.8 52.5 44.3 47.5 44.3H36.5V58.5Z" fill="#E61938"/>
+  <!-- Second R mirrored/interlocked (Pink) -->
+  <path d="M104 94V34H79C67.5 34 61 40.5 61 51C61 59.5 66 65.5 74.5 67.5L59.5 94H73.5L86.5 69H91.5V94H104ZM91.5 58.5H80.5C75.5 58.5 73 55.8 73 51.3C73 46.8 75.5 44.3 80.5 44.3H91.5V58.5Z" fill="#FF4D88" fill-opacity="0.9"/>
+</svg>

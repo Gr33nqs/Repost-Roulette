@@ -1,0 +1,28 @@
+{
+  "name": "Repost Roulette",
+  "short_name": "RepostRoulette",
+  "description": "Entre amis : devine qui a republié ce TikTok ou ce Reel Instagram.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FFF7F9",
+  "theme_color": "#E61938",
+  "lang": "fr",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "share_target": {
+    "action": "/share-target",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  }
+}
