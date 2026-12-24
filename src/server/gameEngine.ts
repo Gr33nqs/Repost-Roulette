@@ -75,6 +75,7 @@ export interface InternalRoom {
   phase: RoomPhase;
   settings: RoomSettings;
   players: Map<string, InternalPlayer>;
+  disconnectedPlayers: Map<string, InternalPlayer>;
   usedRepostIds: Set<string>;
   lastOwnerPlayerId: string | null;
   roundsHistory: InternalRound[];
@@ -447,6 +448,7 @@ export class RoomManager {
         maxWatchSec: 45,
       },
       players: new Map([[hostId, hostPlayer]]),
+      disconnectedPlayers: new Map(),
       usedRepostIds: new Set(),
       lastOwnerPlayerId: null,
       roundsHistory: [],
@@ -483,6 +485,44 @@ export class RoomManager {
     this.rooms.delete(code);
   }
 
+  private removePlayerToHistory(room: InternalRoom, player: InternalPlayer) {
+    const wasHost = player.isHost;
+    room.players.delete(player.id);
+
+    if (!player.isBot) {
+      player.isConnected = false;
+      player.isReady = false;
+      player.isHost = false;
+      player.socketId = null;
+      room.disconnectedPlayers.set(player.sessionToken, player);
+    }
+
+    if (wasHost) {
+      this.clearHostMigrationTimer(room.code);
+      this.migrateHostIfNeeded(room);
+    }
+
+    // If a player leaves during VOTING, advance immediately if all remaining players voted
+    if (room.phase === "VOTING" && room.currentRound) {
+      const remainingVoters = Array.from(room.players.values()).filter(
+        (p) => !p.isSpectator && (p.isConnected || p.isBot)
+      );
+      if (
+        remainingVoters.length > 0 &&
+        remainingVoters.every((p) => room.currentRound!.votes.has(p.id))
+      ) {
+        this.enterRevealPhase(room.code);
+        return;
+      }
+    }
+
+    if (room.phase === "LOBBY" && this.maybeAutoStart(room)) {
+      return;
+    }
+
+    this.emitChange(room.code);
+  }
+
   joinOrReconnectPlayer(params: {
     code: string;
     displayName: string;
@@ -495,13 +535,22 @@ export class RoomManager {
       return { error: "Salon introuvable ou expiré." };
     }
 
+    const hasConnectedHost = () =>
+      Array.from(room.players.values()).some(
+        (p) => p.isHost && !p.isBot && p.isConnected
+      );
+
+    // 1. Reconnect player already active in room
     if (params.sessionToken) {
       for (const p of room.players.values()) {
         if (p.sessionToken === params.sessionToken) {
           p.socketId = params.socketId;
           p.isConnected = true;
+          p.isSpectator = false;
           if (p.isHost) {
             this.clearHostMigrationTimer(room.code);
+          } else if (!hasConnectedHost()) {
+            p.isHost = true;
           }
           if (params.displayName.trim()) {
             p.displayName = params.displayName.trim();
@@ -513,13 +562,32 @@ export class RoomManager {
           return { room, player: p };
         }
       }
+
+      // 2. Restore player who previously left/closed the tab (preserves score & videos!)
+      const returning = room.disconnectedPlayers.get(params.sessionToken);
+      if (returning) {
+        room.disconnectedPlayers.delete(params.sessionToken);
+        returning.socketId = params.socketId;
+        returning.isConnected = true;
+        returning.isSpectator = false;
+        returning.isHost = !hasConnectedHost();
+        if (params.displayName.trim()) {
+          returning.displayName = params.displayName.trim();
+        }
+        if (params.avatarId) {
+          returning.avatarId = params.avatarId;
+        }
+        room.players.set(returning.id, returning);
+        this.emitChange(room.code);
+        return { room, player: returning };
+      }
     }
 
     if (room.players.size >= 16) {
       return { error: "Ce salon est complet (16 participants max)." };
     }
 
-    const joinedMidGame = room.phase !== "LOBBY";
+    // 3. Anyone can join anytime, even mid-game, as an active player
     const playerId = crypto.randomUUID();
     const sessionToken = params.sessionToken || crypto.randomUUID();
     const player: InternalPlayer = {
@@ -528,11 +596,11 @@ export class RoomManager {
       socketId: params.socketId,
       displayName: params.displayName.trim() || `Joueur ${room.players.size + 1}`,
       avatarId: params.avatarId || "cherry",
-      isHost: false,
+      isHost: !hasConnectedHost(),
       isReady: false,
       isConnected: true,
       isBot: false,
-      isSpectator: joinedMidGame,
+      isSpectator: false,
       score: 0,
       socialConnections: [],
       reposts: [],
@@ -551,19 +619,7 @@ export class RoomManager {
     for (const room of this.rooms.values()) {
       for (const player of room.players.values()) {
         if (player.socketId === socketId) {
-          player.isConnected = false;
-          if (player.isHost) {
-            this.clearHostMigrationTimer(room.code);
-            const code = room.code;
-            const timer = setTimeout(() => {
-              const active = this.getRoom(code);
-              if (active && this.migrateHostIfNeeded(active)) {
-                this.emitChange(code);
-              }
-            }, HOST_MIGRATION_DELAY_MS);
-            this.hostDisconnectTimers.set(code, timer);
-          }
-          this.emitChange(room.code);
+          this.removePlayerToHistory(room, player);
           return;
         }
       }
@@ -576,20 +632,7 @@ export class RoomManager {
     const player = room.players.get(playerId);
     if (!player) return { ok: false };
 
-    const wasHost = player.isHost;
-    room.players.delete(playerId);
-
-    if (wasHost) {
-      this.clearHostMigrationTimer(room.code);
-      this.migrateHostIfNeeded(room);
-    }
-
-    if (Array.from(room.players.values()).filter((p) => !p.isBot).length === 0) {
-      this.deleteRoom(room.code);
-      return { ok: true };
-    }
-
-    this.emitChange(room.code);
+    this.removePlayerToHistory(room, player);
     return { ok: true };
   }
 

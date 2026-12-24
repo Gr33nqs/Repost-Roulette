@@ -4,27 +4,57 @@ import { buildDemoRepostsForPlayer } from "../src/lib/demoReposts";
 import { RoomManager, sanitizeRoomForClient } from "../src/server/gameEngine";
 
 describe("Phase 3–6 Multiplayer Robustness & Chat", () => {
-  it("allows late joiners during an active game as spectators and promotes them on playAgain", () => {
+  it("removes disconnected players immediately, allows rejoining with score/reposts, and lets anyone join mid-game to vote", () => {
     const manager = new RoomManager();
     const { room, hostPlayer } = manager.createRoom("Camille", "flame");
     const igReposts = buildDemoRepostsForPlayer("camille", ["instagram"]);
 
-    manager.updatePlayerSocial({
+    manager.setPlayerReposts(room.code, hostPlayer.id, igReposts);
+    const friendJoin = manager.joinOrReconnectPlayer({
       code: room.code,
-      playerId: hostPlayer.id,
-      connection: {
-        platform: "instagram",
-        handle: "@camille",
-        syncMode: "demo",
-        repostCount: igReposts.length,
-        lastSyncedAt: new Date().toISOString(),
-      },
-      reposts: igReposts,
+      displayName: "Sami",
+      avatarId: "cherry",
+      socketId: "sock-sami-1",
     });
+    assert.ok(!("error" in friendJoin));
+    manager.setPlayerReposts(
+      room.code,
+      friendJoin.player.id,
+      buildDemoRepostsForPlayer("sami", ["tiktok"])
+    );
+
     manager.toggleReady(room.code, hostPlayer.id);
-    manager.addDemoBot(room.code, hostPlayer.id);
+    manager.toggleReady(room.code, friendJoin.player.id);
     assert.equal(room.phase, "SPINNING");
 
+    // Earn points mid-game before disconnecting
+    friendJoin.player.score = 1200;
+
+    // Friend leaves/closes tab -> removed from room list immediately
+    manager.markSocketDisconnected("sock-sami-1");
+    assert.equal(
+      sanitizeRoomForClient(room).players.some((p) => p.id === friendJoin.player.id),
+      false
+    );
+
+    // Friend rejoins with sessionToken -> restored with score & videos intact
+    const rejoined = manager.joinOrReconnectPlayer({
+      code: room.code,
+      displayName: "Sami",
+      avatarId: "cherry",
+      sessionToken: friendJoin.player.sessionToken,
+      socketId: "sock-sami-2",
+    });
+    assert.ok(!("error" in rejoined));
+    assert.equal(rejoined.player.score, 1200);
+    assert.equal(rejoined.player.isSpectator, false);
+    assert.equal(
+      sanitizeRoomForClient(room).players.some((p) => p.id === friendJoin.player.id),
+      true
+    );
+
+    // Brand-new player joins mid-game during VOTING -> immediately active & can vote!
+    room.phase = "VOTING";
     const lateJoin = manager.joinOrReconnectPlayer({
       code: room.code,
       displayName: "Lucas",
@@ -33,19 +63,21 @@ describe("Phase 3–6 Multiplayer Robustness & Chat", () => {
     });
 
     assert.ok(!("error" in lateJoin));
-    assert.equal(lateJoin.player.isSpectator, true);
+    assert.equal(lateJoin.player.isSpectator, false);
 
-    room.phase = "VOTING";
     const voteAttempt = manager.submitVote(
       room.code,
       lateJoin.player.id,
       hostPlayer.id
     );
-    assert.equal(voteAttempt.ok, false);
+    assert.equal(voteAttempt.ok, true);
 
-    // Promote back to player on replay
-    manager.playAgain(room.code, hostPlayer.id);
-    assert.equal(lateJoin.player.isSpectator, false);
+    // Host and Sami vote -> leaving Sami doesn't block reveal
+    manager.submitVote(room.code, hostPlayer.id, hostPlayer.id);
+    assert.equal(room.phase, "VOTING");
+    manager.markSocketDisconnected("sock-sami-2");
+    assert.equal(room.phase, "REVEAL");
+
     manager.deleteRoom(room.code);
   });
 
