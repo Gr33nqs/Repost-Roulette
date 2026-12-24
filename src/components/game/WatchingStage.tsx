@@ -27,9 +27,8 @@ interface WatchingStageProps {
 /**
  * Unified Looping Video + Instant Vote screen:
  * - No countdown timer: the TikTok / Reel loops continuously until every active player votes.
+ * - Uses dedicated `videoMuted` state so React never overrides browser-required muted autoplay.
  * - Zero emojis.
- * - Smartphone-first vertical stack (video on top, vote buttons directly beneath)
- *   adapting to a balanced 2-column layout on tablet/desktop (md+).
  */
 export function WatchingStage({
   round,
@@ -41,8 +40,11 @@ export function WatchingStage({
 }: WatchingStageProps) {
   const { repost, roundNumber, totalRounds } = round;
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
+  const [videoMuted, setVideoMuted] = useState(soundMuted);
   const [autoMutedNotice, setAutoMutedNotice] = useState(false);
+  const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(true);
+  const [retryCount, setRetryCount] = useState(0);
   const [videoFailed, setVideoFailed] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -51,52 +53,79 @@ export function WatchingStage({
   const hasVoted = round.votedPlayerIds.includes(me.id);
   const activePlayers = players.filter((p) => !p.isSpectator);
 
+  const streamSrc = repost.directVideoUrl
+    ? retryCount > 0
+      ? `${repost.directVideoUrl}${repost.directVideoUrl.includes("?") ? "&" : "?"}retry=${retryCount}`
+      : repost.directVideoUrl
+    : undefined;
+
   // Reset local states on new round
   useEffect(() => {
     setSelectedId(null);
     setVideoFailed(false);
+    setRetryCount(0);
     setNeedsTapToPlay(false);
     setAutoMutedNotice(false);
+    setIsBuffering(Boolean(repost.directVideoUrl));
+    setVideoMuted(soundMuted);
     soundEngine.playVoteOpen();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repost.id, roundNumber]);
 
-  // Sync mute state to native HTML5 <video>
+  // Reflect explicit user mute toggle into video element
   useEffect(() => {
+    setVideoMuted(soundMuted);
+    if (!soundMuted) {
+      setAutoMutedNotice(false);
+    }
     if (videoRef.current) {
       videoRef.current.muted = soundMuted;
-      if (!soundMuted) setAutoMutedNotice(false);
     }
-  }, [soundMuted, hasDirectVideo]);
+  }, [soundMuted]);
 
   const attemptImmediatePlay = useCallback(() => {
     const el = videoRef.current;
-    if (!el) return;
-    el.muted = soundMuted;
+    if (!el || !el.paused) return;
+
+    el.muted = videoMuted;
     const promise = el.play();
     if (promise && typeof promise.catch === "function") {
       promise
         .then(() => {
           setNeedsTapToPlay(false);
-          setAutoMutedNotice(false);
+          setIsBuffering(false);
         })
         .catch(() => {
+          // Mobile browser blocked unmuted autoplay: switch state to muted so React keeps it muted!
           el.muted = true;
+          setVideoMuted(true);
           el.play()
             .then(() => {
               setNeedsTapToPlay(false);
+              setIsBuffering(false);
               if (!soundMuted) setAutoMutedNotice(true);
             })
             .catch(() => {
+              setIsBuffering(false);
               setNeedsTapToPlay(true);
             });
         });
     }
-  }, [soundMuted]);
+  }, [videoMuted, soundMuted]);
 
+  // Trigger autoplay on mount, video source retry, and returning to browser tab
   useEffect(() => {
     if (!hasDirectVideo) return;
     attemptImmediatePlay();
-  }, [hasDirectVideo, repost.id, attemptImmediatePlay]);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        attemptImmediatePlay();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
+  }, [hasDirectVideo, streamSrc, attemptImmediatePlay]);
 
   const sendTikTokAudioCommand = useCallback(
     (muted: boolean) => {
@@ -119,16 +148,41 @@ export function WatchingStage({
     sendTikTokAudioCommand(soundMuted);
   }, [soundMuted, hasDirectVideo, sendTikTokAudioCommand]);
 
+  function handleVideoError() {
+    if (retryCount < 1) {
+      setRetryCount((c) => c + 1);
+      setIsBuffering(true);
+    } else {
+      setVideoFailed(true);
+      setIsBuffering(false);
+    }
+  }
+
   function handleManualPlayTap() {
     const el = videoRef.current;
     if (!el) return;
     el.muted = soundMuted;
+    setVideoMuted(soundMuted);
     el.play()
-      .then(() => setNeedsTapToPlay(false))
+      .then(() => {
+        setNeedsTapToPlay(false);
+        setAutoMutedNotice(false);
+      })
       .catch(() => {
         el.muted = true;
+        setVideoMuted(true);
         el.play().finally(() => setNeedsTapToPlay(false));
       });
+  }
+
+  function handleUnmutePill() {
+    if (videoRef.current) {
+      videoRef.current.muted = false;
+      videoRef.current.play().catch(() => {});
+    }
+    setVideoMuted(false);
+    setAutoMutedNotice(false);
+    if (soundMuted) onToggleSound();
   }
 
   function handlePick(playerId: string) {
@@ -157,11 +211,17 @@ export function WatchingStage({
 
         <button
           type="button"
-          onClick={onToggleSound}
-          aria-label={soundMuted ? "Activer le son" : "Couper le son"}
+          onClick={() => {
+            if (videoMuted && !soundMuted) {
+              handleUnmutePill();
+            } else {
+              onToggleSound();
+            }
+          }}
+          aria-label={videoMuted ? "Activer le son" : "Couper le son"}
           className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20"
         >
-          {soundMuted ? (
+          {videoMuted ? (
             <VolumeX className="h-4 w-4" />
           ) : (
             <Volume2 className="h-4 w-4" />
@@ -169,7 +229,7 @@ export function WatchingStage({
         </button>
       </header>
 
-      {/* Main Responsive Layout: vertical stack on phone, 2 columns on md+ */}
+      {/* Main Responsive Layout */}
       <div className="flex flex-1 flex-col gap-3 md:flex-row md:items-center md:gap-6">
         {/* Video Player (Loops infinitely) */}
         <div className="flex flex-1 items-center justify-center md:flex-none md:w-[340px]">
@@ -183,30 +243,40 @@ export function WatchingStage({
             {hasDirectVideo ? (
               <>
                 <video
+                  key={streamSrc}
                   ref={videoRef}
-                  src={repost.directVideoUrl}
+                  src={streamSrc}
                   poster={repost.thumbnailUrl || undefined}
                   autoPlay
                   loop
                   playsInline
-                  muted={soundMuted}
+                  muted={videoMuted}
                   preload="auto"
+                  onLoadedMetadata={attemptImmediatePlay}
+                  onLoadedData={attemptImmediatePlay}
                   onCanPlay={attemptImmediatePlay}
-                  onError={() => setVideoFailed(true)}
+                  onPlaying={() => {
+                    setIsBuffering(false);
+                    setNeedsTapToPlay(false);
+                  }}
+                  onWaiting={() => setIsBuffering(true)}
+                  onError={handleVideoError}
                   className="absolute inset-0 h-full w-full object-cover bg-black"
                 />
+
+                {isBuffering && !needsTapToPlay && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/35"
+                  >
+                    <RepostArrowsIcon size={40} spinning variant="light" />
+                  </div>
+                )}
 
                 {autoMutedNotice && !needsTapToPlay && (
                   <button
                     type="button"
-                    onClick={() => {
-                      if (videoRef.current) {
-                        videoRef.current.muted = false;
-                        videoRef.current.play().catch(() => {});
-                      }
-                      setAutoMutedNotice(false);
-                      if (soundMuted) onToggleSound();
-                    }}
+                    onClick={handleUnmutePill}
                     className="absolute left-1/2 top-12 z-20 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-[#E61938] px-3 py-1.5 text-[11px] font-bold text-white shadow-lg"
                   >
                     <VolumeX className="h-3.5 w-3.5" />
@@ -277,7 +347,7 @@ export function WatchingStage({
           </motion.div>
         </div>
 
-        {/* Instant Vote Panel directly beneath on phone / right column on md+ */}
+        {/* Instant Vote Panel */}
         <section className="rounded-[24px] border border-[#FFE0EA]/25 bg-white p-4 text-[#1F0A10] md:flex-1 md:p-5">
           <div className="mb-3 flex items-center justify-between gap-2">
             <div>
@@ -285,9 +355,7 @@ export function WatchingStage({
                 Qui a republié ça ?
               </h1>
               <p className="text-[11px] font-medium text-[#7A5260] md:text-xs">
-                {me.isSpectator
-                  ? "Mode spectateur — tu joueras à la prochaine partie."
-                  : hasVoted
+                {hasVoted
                   ? "Vote enregistré. En attente des autres joueurs."
                   : "Appuie sur le joueur suspect."}
               </p>

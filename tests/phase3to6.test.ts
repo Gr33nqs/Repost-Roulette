@@ -154,4 +154,50 @@ describe("Phase 3–6 Multiplayer Robustness & Chat", () => {
 
     manager.deleteRoom(room.code);
   });
+
+  it("deduplicates ghost players with same IP+UserAgent while keeping separate friends on same Wi-Fi distinct", () => {
+    const manager = new RoomManager();
+    const { room } = manager.createRoom("Host", "flame");
+
+    // Player 1 joins from Firefox Android
+    const first = manager.joinOrReconnectPlayer({
+      code: room.code,
+      displayName: "Nico",
+      avatarId: "flame",
+      clientIp: "82.120.1.10",
+      userAgent: "Mozilla/5.0 (Android 14; Mobile; rv:132.0) Gecko/132.0 Firefox/132.0",
+      socketId: "sock-nico-1",
+    });
+    assert.ok(!("error" in first));
+    first.player.score = 1000;
+
+    // Same phone reopens Firefox after switching to TikTok (new tab, NO sessionToken!)
+    const reopen = manager.joinOrReconnectPlayer({
+      code: room.code,
+      displayName: "Nico",
+      avatarId: "flame",
+      clientIp: "82.120.1.10",
+      userAgent: "Mozilla/5.0 (Android 14; Mobile; rv:132.0) Gecko/132.0 Firefox/132.0",
+      socketId: "sock-nico-2",
+    });
+    assert.ok(!("error" in reopen));
+    assert.equal(reopen.player.id, first.player.id);
+    assert.equal(reopen.player.score, 1000);
+    assert.equal(reopen.replacedSocketId, "sock-nico-1");
+
+    // Friend on same Wi-Fi IP with a different phone (iPhone Safari) & pseudo
+    const friend = manager.joinOrReconnectPlayer({
+      code: room.code,
+      displayName: "Sarah",
+      avatarId: "cherry",
+      clientIp: "82.120.1.10",
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15",
+      socketId: "sock-sarah-1",
+    });
+    assert.ok(!("error" in friend));
+    assert.notEqual(friend.player.id, first.player.id);
+    assert.equal(room.players.size, 3); // Host + Nico + Sarah (no ghost!)
+
+    manager.deleteRoom(room.code);
+  });
 });

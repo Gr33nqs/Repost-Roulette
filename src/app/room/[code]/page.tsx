@@ -14,11 +14,26 @@ import { WatchingStage } from "@/components/game/WatchingStage";
 import { RevealView } from "@/components/game/RevealView";
 import { PodiumView } from "@/components/game/PodiumView";
 import { soundEngine } from "@/lib/soundEngine";
-import type {
-  RepostItem,
-  RoomClientState,
-  RoomSettings,
+import {
+  AVATAR_OPTIONS,
+  type RepostItem,
+  type RoomClientState,
+  type RoomSettings,
 } from "@/lib/types";
+
+function getOrCreateDeviceId(): string {
+  if (typeof window === "undefined") return "";
+  const key = "rr_device_id";
+  let existing = localStorage.getItem(key);
+  if (!existing) {
+    existing =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(key, existing);
+  }
+  return existing;
+}
 
 export default function RoomPage() {
   const params = useParams<{ code: string }>();
@@ -36,6 +51,7 @@ export default function RoomPage() {
 
   const [needsProfile, setNeedsProfile] = useState(false);
   const [pendingName, setPendingName] = useState("");
+  const [pendingAvatar, setPendingAvatar] = useState<string>(AVATAR_OPTIONS[0].id);
 
   useEffect(() => {
     setSoundMuted(soundEngine.isMuted());
@@ -59,6 +75,7 @@ export default function RoomPage() {
         typeof window !== "undefined"
           ? localStorage.getItem(tokenKey) ?? undefined
           : undefined;
+      const deviceId = getOrCreateDeviceId();
 
       const socket = io({
         path: "/socket.io",
@@ -74,12 +91,14 @@ export default function RoomPage() {
             displayName,
             avatarId,
             sessionToken: existingToken,
+            deviceId,
           },
           (ack: {
             error?: string;
             playerId?: string;
             sessionToken?: string;
             state?: RoomClientState;
+            myReposts?: RepostItem[];
           }) => {
             if (ack?.error) {
               setConnectError(ack.error);
@@ -88,6 +107,9 @@ export default function RoomPage() {
             if (ack?.playerId && ack?.state) {
               if (ack.sessionToken && typeof window !== "undefined") {
                 localStorage.setItem(tokenKey, ack.sessionToken);
+              }
+              if (Array.isArray(ack.myReposts)) {
+                setMyReposts(ack.myReposts);
               }
               setMyPlayerId(ack.playerId);
               setRoom(ack.state);
@@ -116,12 +138,19 @@ export default function RoomPage() {
   useEffect(() => {
     if (!roomCode) return;
     localStorage.setItem("rr_last_room_code", roomCode);
-    const savedName = localStorage.getItem("rr_display_name");
-    const savedAvatar = localStorage.getItem("rr_avatar_id") || "flame";
+    const savedName = localStorage.getItem("rr_display_name") || "";
+    const savedAvatar = localStorage.getItem("rr_avatar_id") || AVATAR_OPTIONS[0].id;
     const savedToken = localStorage.getItem(`rr_token_${roomCode}`);
+    const sp = new URLSearchParams(window.location.search);
+    const isExplicitJoin = sp.get("join") === "1";
 
-    if (!savedName && !savedToken) {
+    if (isExplicitJoin || !savedToken) {
+      setPendingName(savedName);
+      setPendingAvatar(savedAvatar);
       setNeedsProfile(true);
+      if (isExplicitJoin) {
+        window.history.replaceState({}, "", window.location.pathname);
+      }
       return;
     }
 
@@ -142,9 +171,9 @@ export default function RoomPage() {
     const cleaned = pendingName.trim();
     if (cleaned.length < 2) return;
     localStorage.setItem("rr_display_name", cleaned);
-    localStorage.setItem("rr_avatar_id", "cherry");
+    localStorage.setItem("rr_avatar_id", pendingAvatar);
     setNeedsProfile(false);
-    connectToRoom(cleaned, "cherry");
+    connectToRoom(cleaned, pendingAvatar);
   }
 
   function emitWithAck(event: string, payload?: unknown) {
@@ -213,35 +242,78 @@ export default function RoomPage() {
             : "max-w-[460px] bg-[#FFF7F9] sm:bg-white"
         }`}
       >
-        {/* Shared link direct join prompt */}
+        {/* Popup to enter pseudo when joining via QR code or room code */}
         {needsProfile && (
-          <div className="flex min-h-dvh flex-col justify-center px-6 sm:min-h-[760px]">
-            <div className="mb-6 flex justify-center">
-              <LogoRR size="lg" withWordmark />
-            </div>
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#1F0A10]/55 p-5 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Entre ton pseudo"
+          >
             <form
               onSubmit={handleJoinWithProfile}
-              className="space-y-4 rounded-[28px] border-2 border-[#FFE0EA] bg-white p-6"
+              className="w-full max-w-sm space-y-4 rounded-[28px] border-2 border-[#FFE0EA] bg-white p-6 shadow-2xl"
             >
-              <h1 className="text-xl font-bold text-[#1F0A10]">
-                Rejoindre le salon{" "}
-                <span className="font-mono-code text-[#E61938]">{roomCode}</span>
-              </h1>
+              <div className="flex items-center justify-between">
+                <div>
+                  <h1 className="text-xl font-bold text-[#1F0A10]">
+                    Entre ton pseudo
+                  </h1>
+                  <p className="text-xs font-medium text-[#7A5260]">
+                    Salon{" "}
+                    <span className="font-mono-code font-bold text-[#E61938]">
+                      {roomCode}
+                    </span>
+                  </p>
+                </div>
+                <LogoRR size="sm" />
+              </div>
+
               <input
                 type="text"
+                autoFocus
                 required
                 minLength={2}
                 maxLength={24}
                 value={pendingName}
                 onChange={(e) => setPendingName(e.target.value)}
                 placeholder="Ton pseudo"
-                className="h-12 w-full rounded-xl border-2 border-[#FFE0EA] bg-[#FFF7F9] px-4 text-sm font-bold outline-none focus:border-[#E61938]"
+                className="h-12 w-full rounded-xl border-2 border-[#FFE0EA] bg-[#FFF7F9] px-4 text-sm font-bold text-[#1F0A10] outline-none focus:border-[#E61938]"
               />
+
+              <div>
+                <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#7A5260]">
+                  Ta couleur
+                </span>
+                <div className="grid grid-cols-8 gap-1.5">
+                  {AVATAR_OPTIONS.map((av) => {
+                    const active = pendingAvatar === av.id;
+                    const initials = (pendingName.trim().slice(0, 2) || "R").toUpperCase();
+                    return (
+                      <button
+                        key={av.id}
+                        type="button"
+                        onClick={() => setPendingAvatar(av.id)}
+                        aria-label={av.label}
+                        style={{ backgroundColor: av.bg, color: av.fg }}
+                        className={`flex h-9 items-center justify-center rounded-xl text-[11px] font-bold transition-transform active:scale-90 ${
+                          active
+                            ? "ring-2 ring-[#1F0A10] ring-offset-1 scale-105"
+                            : "opacity-80"
+                        }`}
+                      >
+                        {initials}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <button
                 type="submit"
-                className="min-h-[50px] w-full rounded-2xl bg-[#E61938] text-sm font-bold text-white"
+                className="min-h-[52px] w-full rounded-2xl bg-[#E61938] text-sm font-bold text-white shadow-[0_8px_20px_rgba(230,25,56,0.22)] transition-transform active:scale-[0.98]"
               >
-                Entrer
+                Rejoindre le salon
               </button>
             </form>
           </div>

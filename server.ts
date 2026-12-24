@@ -24,6 +24,7 @@ const JoinEventSchema = z.object({
   displayName: z.string().trim().min(1).max(24),
   avatarId: z.string().min(1).max(24).default("flame"),
   sessionToken: z.string().optional(),
+  deviceId: z.string().max(100).optional(),
 });
 
 const SocialUpdateSchema = z.object({
@@ -77,17 +78,31 @@ app.prepare().then(() => {
         return;
       }
 
+      const forwarded = socket.handshake.headers["x-forwarded-for"];
+      const clientIp = (
+        Array.isArray(forwarded) ? forwarded[0] : forwarded?.split(",")[0] || socket.handshake.address || ""
+      ).trim();
+      const userAgent = String(socket.handshake.headers["user-agent"] || "");
+
       const result = roomManager.joinOrReconnectPlayer({
         code: parsed.data.code.toUpperCase(),
         displayName: parsed.data.displayName,
         avatarId: parsed.data.avatarId,
         sessionToken: parsed.data.sessionToken,
+        deviceId: parsed.data.deviceId,
+        clientIp,
+        userAgent,
         socketId: socket.id,
       });
 
       if ("error" in result) {
         ack?.({ error: result.error });
         return;
+      }
+
+      if (result.replacedSocketId) {
+        const oldSocket = io.sockets.sockets.get(result.replacedSocketId);
+        oldSocket?.leave(result.room.code);
       }
 
       boundRoomCode = result.room.code;
@@ -99,6 +114,7 @@ app.prepare().then(() => {
         sessionToken: result.player.sessionToken,
         state: sanitizeRoomForClient(result.room),
         chatMessages: result.room.chatMessages,
+        myReposts: result.player.reposts,
       });
     });
 

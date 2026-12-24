@@ -74,6 +74,8 @@ describe("Repost Roulette Game Engine", () => {
     const mkPlayer = (id: string, reposts: typeof p1Reposts): InternalPlayer => ({
       id,
       sessionToken: id,
+      clientIp: "",
+      deviceKey: "",
       socketId: null,
       displayName: id,
       avatarId: "flame",
@@ -152,6 +154,8 @@ describe("Repost Roulette Game Engine", () => {
     const makeP = (id: string): InternalPlayer => ({
       id,
       sessionToken: id,
+      clientIp: "",
+      deviceKey: "",
       socketId: null,
       displayName: id,
       avatarId: "flame",

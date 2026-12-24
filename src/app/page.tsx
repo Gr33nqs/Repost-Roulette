@@ -69,20 +69,17 @@ export default function HomePage() {
   async function handleJoinRoom(e: React.FormEvent) {
     e.preventDefault();
     const cleanedCode = roomCode.trim().toUpperCase();
-    const name = displayName.trim() || "Joueur";
 
     if (cleanedCode.length !== 6) {
       setError("Entre un code salon valide à 6 caractères.");
       return;
     }
-    if (name.length < 2) {
-      setError("Ton pseudo doit contenir au moins 2 caractères.");
-      return;
-    }
 
     setLoadingMode("join");
     setError(null);
-    savePlayerProfile(name, avatarId);
+    if (displayName.trim().length >= 2) {
+      savePlayerProfile(displayName.trim(), avatarId);
+    }
 
     try {
       const res = await fetch("/api/rooms/join", {
@@ -95,7 +92,7 @@ export default function HomePage() {
         setError(data.error || "Salon introuvable.");
         return;
       }
-      router.push(`/room/${data.code}`);
+      router.push(`/room/${data.code}?join=1`);
     } catch {
       setError("Impossible de vérifier ce code salon.");
     } finally {

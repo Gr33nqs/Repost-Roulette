@@ -53,6 +53,8 @@ export interface InternalRound {
 export interface InternalPlayer {
   id: string;
   sessionToken: string;
+  clientIp: string;
+  deviceKey: string;
   socketId: string | null;
   displayName: string;
   avatarId: string;
@@ -421,6 +423,8 @@ export class RoomManager {
     const hostPlayer: InternalPlayer = {
       id: hostId,
       sessionToken,
+      clientIp: "",
+      deviceKey: "",
       socketId: null,
       displayName: hostDisplayName.trim(),
       avatarId: hostAvatarId,
@@ -528,58 +532,96 @@ export class RoomManager {
     displayName: string;
     avatarId: string;
     sessionToken?: string;
+    deviceId?: string;
+    clientIp?: string;
+    userAgent?: string;
     socketId: string;
-  }): { room: InternalRoom; player: InternalPlayer } | { error: string } {
+  }):
+    | { room: InternalRoom; player: InternalPlayer; replacedSocketId?: string | null }
+    | { error: string } {
     const room = this.getRoom(params.code);
     if (!room) {
       return { error: "Salon introuvable ou expiré." };
     }
 
-    const hasConnectedHost = () =>
+    const clientIp = (params.clientIp || "").trim();
+    const userAgent = (params.userAgent || "").trim().slice(0, 200);
+    const deviceKey = (params.deviceId || "").trim();
+    const ipUaKey = clientIp && userAgent ? `${clientIp}|${userAgent}` : "";
+    const normalizedName = params.displayName.trim().toLowerCase();
+
+    const hasConnectedHost = (excludePlayerId?: string) =>
       Array.from(room.players.values()).some(
-        (p) => p.isHost && !p.isBot && p.isConnected
+        (p) =>
+          p.id !== excludePlayerId &&
+          p.isHost &&
+          !p.isBot &&
+          p.isConnected
       );
 
-    // 1. Reconnect player already active in room
-    if (params.sessionToken) {
-      for (const p of room.players.values()) {
-        if (p.sessionToken === params.sessionToken) {
-          p.socketId = params.socketId;
-          p.isConnected = true;
-          p.isSpectator = false;
-          if (p.isHost) {
-            this.clearHostMigrationTimer(room.code);
-          } else if (!hasConnectedHost()) {
-            p.isHost = true;
-          }
-          if (params.displayName.trim()) {
-            p.displayName = params.displayName.trim();
-          }
-          if (params.avatarId) {
-            p.avatarId = params.avatarId;
-          }
-          this.emitChange(room.code);
-          return { room, player: p };
-        }
+    const matchesSameClient = (p: InternalPlayer): boolean => {
+      if (p.isBot) return false;
+      if (params.sessionToken && p.sessionToken === params.sessionToken) return true;
+      if (deviceKey && p.deviceKey && p.deviceKey === deviceKey) return true;
+      if (ipUaKey && p.clientIp && p.clientIp === ipUaKey) return true;
+      if (
+        clientIp &&
+        p.clientIp &&
+        p.clientIp.startsWith(`${clientIp}|`) &&
+        normalizedName &&
+        p.displayName.trim().toLowerCase() === normalizedName
+      ) {
+        return true;
       }
+      return false;
+    };
 
-      // 2. Restore player who previously left/closed the tab (preserves score & videos!)
-      const returning = room.disconnectedPlayers.get(params.sessionToken);
-      if (returning) {
-        room.disconnectedPlayers.delete(params.sessionToken);
-        returning.socketId = params.socketId;
-        returning.isConnected = true;
-        returning.isSpectator = false;
-        returning.isHost = !hasConnectedHost();
-        if (params.displayName.trim()) {
-          returning.displayName = params.displayName.trim();
-        }
-        if (params.avatarId) {
-          returning.avatarId = params.avatarId;
-        }
-        room.players.set(returning.id, returning);
+    const hydratePlayer = (p: InternalPlayer): {
+      room: InternalRoom;
+      player: InternalPlayer;
+      replacedSocketId: string | null;
+    } => {
+      const replacedSocketId =
+        p.socketId && p.socketId !== params.socketId ? p.socketId : null;
+      p.socketId = params.socketId;
+      p.isConnected = true;
+      p.isSpectator = false;
+      if (ipUaKey) p.clientIp = ipUaKey;
+      if (deviceKey) p.deviceKey = deviceKey;
+      if (params.sessionToken && p.sessionToken !== params.sessionToken && !deviceKey) {
+        // Keep original sessionToken stable unless absent
+      }
+      if (p.isHost) {
+        this.clearHostMigrationTimer(room.code);
+      } else if (!hasConnectedHost(p.id)) {
+        p.isHost = true;
+      }
+      if (params.displayName.trim()) {
+        p.displayName = params.displayName.trim();
+      }
+      if (params.avatarId) {
+        p.avatarId = params.avatarId;
+      }
+      return { room, player: p, replacedSocketId };
+    };
+
+    // 1. Reconnect / deduplicate player already active in room
+    for (const p of room.players.values()) {
+      if (matchesSameClient(p)) {
+        const res = hydratePlayer(p);
         this.emitChange(room.code);
-        return { room, player: returning };
+        return res;
+      }
+    }
+
+    // 2. Restore player who previously left/closed the tab (preserves score & videos!)
+    for (const [tokenKey, p] of room.disconnectedPlayers.entries()) {
+      if (matchesSameClient(p)) {
+        room.disconnectedPlayers.delete(tokenKey);
+        const res = hydratePlayer(p);
+        room.players.set(p.id, p);
+        this.emitChange(room.code);
+        return res;
       }
     }
 
@@ -593,6 +635,8 @@ export class RoomManager {
     const player: InternalPlayer = {
       id: playerId,
       sessionToken,
+      clientIp: ipUaKey,
+      deviceKey,
       socketId: params.socketId,
       displayName: params.displayName.trim() || `Joueur ${room.players.size + 1}`,
       avatarId: params.avatarId || "cherry",
@@ -612,7 +656,7 @@ export class RoomManager {
 
     room.players.set(playerId, player);
     this.emitChange(room.code);
-    return { room, player };
+    return { room, player, replacedSocketId: null };
   }
 
   markSocketDisconnected(socketId: string) {
@@ -882,6 +926,8 @@ export class RoomManager {
     const botPlayer: InternalPlayer = {
       id: botId,
       sessionToken: crypto.randomUUID(),
+      clientIp: "",
+      deviceKey: "",
       socketId: null,
       displayName: `${preset.name} (Démo)`,
       avatarId: preset.avatarId,
